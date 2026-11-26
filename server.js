@@ -5,7 +5,6 @@ const { Pool } = require('pg');
 const app = express();
 const PORT = 3000;
 
-// Подключение к PostgreSQL
 const pool = new Pool({
     host: 'localhost',
     port: 5432,
@@ -16,14 +15,10 @@ const pool = new Pool({
 
 app.use(express.json());
 
-// Единый формат ошибок
 function sendError(res, status, message) {
-    return res.status(status).json({
-        error: message
-    });
+    return res.status(status).json({ error: message });
 }
 
-// Проверка названия задачи
 function validateTitle(title) {
     if (typeof title !== 'string') {
         return 'Название задачи должно быть строкой';
@@ -38,37 +33,58 @@ function validateTitle(title) {
     return null;
 }
 
-// Проверка ID задачи
 function validateId(id) {
     return /^[1-9]\d*$/.test(id);
 }
 
-// GET /apihealth — проверка сервера
+// Проверка целого положительного числа из query-параметра
+function parsePositiveInteger(value, defaultValue, maxValue = Number.MAX_SAFE_INTEGER) {
+    if (value === undefined) return defaultValue;
+
+    if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value)) {
+        return null;
+    }
+
+    const number = Number(value);
+
+    if (!Number.isSafeInteger(number) || number > maxValue) {
+        return null;
+    }
+
+    return number;
+}
+
 app.get('/apihealth', (req, res) => {
-    res.json({
-        status: 'OK'
-    });
+    res.json({ status: 'OK' });
 });
 
-// GET /api/tasks — получение задач с поиском и фильтрацией
+// GET /api/tasks — поиск, фильтрация и пагинация
 app.get('/api/tasks', async (req, res) => {
     try {
         const { q, status = 'all' } = req.query;
 
-        // Проверка параметра поиска
         if (q !== undefined && typeof q !== 'string') {
             return sendError(res, 400, 'Некорректное значение параметра q');
         }
 
-        // Проверка статуса
         if (!['all', 'active', 'completed'].includes(status)) {
             return sendError(res, 400, 'Некорректное значение параметра status');
+        }
+
+        const page = parsePositiveInteger(req.query.page, 1);
+        const limit = parsePositiveInteger(req.query.limit, 10, 50);
+
+        if (page === null) {
+            return sendError(res, 400, 'Параметр page должен быть целым числом от 1');
+        }
+
+        if (limit === null) {
+            return sendError(res, 400, 'Параметр limit должен быть целым числом от 1 до 50');
         }
 
         const conditions = [];
         const values = [];
 
-        // Поиск по названию без учёта регистра
         const search = (q || '').trim();
 
         if (search) {
@@ -81,7 +97,6 @@ app.get('/api/tasks', async (req, res) => {
             );
         }
 
-        // Фильтрация по статусу
         if (status === 'active') {
             conditions.push('completed = FALSE');
         } else if (status === 'completed') {
@@ -92,16 +107,42 @@ app.get('/api/tasks', async (req, res) => {
             ? `WHERE ${conditions.join(' AND ')}`
             : '';
 
-        // Получение задач
-        const result = await pool.query(
-            `SELECT *
+        // Сначала считаем все совпадения без пагинации
+        const countResult = await pool.query(
+            `SELECT COUNT(*)::int AS total
              FROM tasks
-             ${whereClause}
-             ORDER BY created_at DESC, id DESC`,
+             ${whereClause}`,
             values
         );
 
-        res.json(result.rows);
+        const total = countResult.rows[0].total;
+
+        const totalPages = total === 0
+            ? 0
+            : Math.ceil(total / limit);
+
+        const offset = (page - 1) * limit;
+
+        // Получаем только записи нужной страницы
+        const pageValues = [...values, limit, offset];
+
+        const itemsResult = await pool.query(
+            `SELECT *
+             FROM tasks
+             ${whereClause}
+             ORDER BY created_at DESC, id DESC
+             LIMIT $${values.length + 1}
+             OFFSET $${values.length + 2}`,
+            pageValues
+        );
+
+        res.json({
+            items: itemsResult.rows,
+            page,
+            limit,
+            total,
+            total_pages: totalPages
+        });
 
     } catch (error) {
         console.error(error);
@@ -109,7 +150,7 @@ app.get('/api/tasks', async (req, res) => {
     }
 });
 
-// POST /api/tasks — добавление задачи
+// POST /api/tasks
 app.post('/api/tasks', async (req, res) => {
     try {
         const body = req.body;
@@ -159,7 +200,7 @@ app.post('/api/tasks', async (req, res) => {
     }
 });
 
-// PATCH /api/tasks/:id — изменение задачи
+// PATCH /api/tasks/:id
 app.patch('/api/tasks/:id', async (req, res) => {
     try {
         const id = req.params.id;
@@ -237,7 +278,7 @@ app.patch('/api/tasks/:id', async (req, res) => {
     }
 });
 
-// DELETE /api/tasks/:id — удаление задачи
+// DELETE /api/tasks/:id
 app.delete('/api/tasks/:id', async (req, res) => {
     try {
         const id = req.params.id;
@@ -266,23 +307,21 @@ app.delete('/api/tasks/:id', async (req, res) => {
     }
 });
 
-// Обработка несуществующих маршрутов
+// Несуществующие маршруты
 app.use((req, res) => {
     return sendError(res, 404, 'Маршрут не найден');
 });
 
-// Обработка ошибок JSON и сервера
+// Ошибки JSON и сервера
 app.use((err, req, res, next) => {
     if (err.type === 'entity.parse.failed') {
         return sendError(res, 400, 'Некорректный формат JSON');
     }
 
     console.error(err);
-
     return sendError(res, 500, 'Внутренняя ошибка сервера');
 });
 
-// Запуск сервера после подключения к БД
 pool.query('SELECT 1')
     .then(() => {
         console.log('PostgreSQL connected');

@@ -9,7 +9,7 @@
     <style>
         body {
             font-family: Arial, sans-serif;
-            max-width: 700px;
+            max-width: 850px;
             margin: 40px auto;
             padding: 20px;
             background: #f4f4f4;
@@ -19,17 +19,22 @@
             text-align: center;
         }
 
-        form, .filters {
+        form, .filters, .pagination {
             display: flex;
             gap: 10px;
             margin-bottom: 20px;
+            align-items: center;
+            flex-wrap: wrap;
         }
 
         input[type="text"], select {
-            flex: 1;
             padding: 10px;
             font-size: 16px;
-            min-width: 0;
+        }
+
+        #title {
+            flex: 1;
+            min-width: 180px;
         }
 
         button {
@@ -37,6 +42,11 @@
             border: none;
             border-radius: 5px;
             cursor: pointer;
+        }
+
+        button:disabled {
+            cursor: not-allowed;
+            opacity: 0.45;
         }
 
         .add-button {
@@ -85,8 +95,12 @@
         }
 
         .empty {
-            text-align: center;
+            justify-content: center;
             color: gray;
+        }
+
+        .pagination {
+            justify-content: center;
         }
     </style>
 </head>
@@ -95,7 +109,6 @@
 
     <h1>Список задач</h1>
 
-    <!-- Добавление задачи -->
     <form id="taskForm">
         <input
             type="text"
@@ -131,8 +144,31 @@
 
     <div id="error" role="alert"></div>
 
-    <!-- Список задач -->
     <ul id="taskList"></ul>
+
+    <!-- Управление страницами -->
+    <div class="pagination">
+        <button type="button" id="prevPage">
+            Назад
+        </button>
+
+        <span id="pageInfo">
+            Страница 1 из 0
+        </span>
+
+        <button type="button" id="nextPage">
+            Вперёд
+        </button>
+
+        <label for="pageLimit">На странице:</label>
+
+        <select id="pageLimit">
+            <option value="5">5</option>
+            <option value="10" selected>10</option>
+            <option value="20">20</option>
+            <option value="50">50</option>
+        </select>
+    </div>
 
     <script>
         const taskForm = document.getElementById('taskForm');
@@ -144,10 +180,18 @@
         const statusSelect = document.getElementById('status');
         const applyFiltersButton = document.getElementById('applyFilters');
 
+        const pageLimitSelect = document.getElementById('pageLimit');
+        const prevPageButton = document.getElementById('prevPage');
+        const nextPageButton = document.getElementById('nextPage');
+        const pageInfo = document.getElementById('pageInfo');
+
+        let currentPage = 1;
+        let currentLimit = Number(pageLimitSelect.value);
+        let totalPages = 0;
+
         let currentSearch = '';
         let currentStatus = 'all';
 
-        // Получение сообщения об ошибке
         async function getErrorMessage(response) {
             try {
                 const data = await response.json();
@@ -157,12 +201,29 @@
             }
         }
 
+        function showError(message) {
+            errorDiv.textContent = message;
+        }
+
+        // Обновление кнопок пагинации
+        function updatePagination() {
+            pageInfo.textContent =
+                `Страница ${currentPage} из ${totalPages}`;
+
+            prevPageButton.disabled = currentPage <= 1;
+
+            nextPageButton.disabled =
+                totalPages === 0 || currentPage >= totalPages;
+        }
+
         // Загрузка задач
         async function loadTasks() {
             try {
                 const params = new URLSearchParams({
                     q: currentSearch,
-                    status: currentStatus
+                    status: currentStatus,
+                    page: String(currentPage),
+                    limit: String(currentLimit)
                 });
 
                 const response = await fetch(`/api/tasks?${params}`);
@@ -171,78 +232,90 @@
                     throw new Error(await getErrorMessage(response));
                 }
 
-                const tasks = await response.json();
+                const data = await response.json();
+
+                totalPages = data.total_pages;
+
+                // Если текущая страница стала недоступной
+                if (totalPages > 0 && currentPage > totalPages) {
+                    currentPage = totalPages;
+                    return await loadTasks();
+                }
+
+                // Если задач нет — возвращаемся на первую страницу
+                if (totalPages === 0 && currentPage !== 1) {
+                    currentPage = 1;
+                    return await loadTasks();
+                }
 
                 taskList.replaceChildren();
 
-                if (tasks.length === 0) {
+                if (data.items.length === 0) {
                     const emptyMessage = document.createElement('li');
                     emptyMessage.className = 'empty';
                     emptyMessage.textContent = 'Задачи не найдены';
+
                     taskList.appendChild(emptyMessage);
-                    return;
+                } else {
+                    data.items.forEach(task => {
+                        const li = document.createElement('li');
+
+                        const checkbox = document.createElement('input');
+                        checkbox.type = 'checkbox';
+                        checkbox.checked = task.completed;
+
+                        checkbox.addEventListener('change', () => {
+                            updateTask(task.id, {
+                                completed: checkbox.checked
+                            });
+                        });
+
+                        const span = document.createElement('span');
+                        span.className = 'task-title';
+
+                        if (task.completed) {
+                            span.classList.add('completed');
+                        }
+
+                        span.textContent = task.title;
+
+                        const editButton = document.createElement('button');
+                        editButton.textContent = 'Редактировать';
+                        editButton.className = 'edit-button';
+
+                        editButton.addEventListener('click', async () => {
+                            const newTitle = prompt(
+                                'Введите новое название задачи:',
+                                task.title
+                            );
+
+                            if (newTitle === null) return;
+
+                            await updateTask(task.id, {
+                                title: newTitle
+                            });
+                        });
+
+                        const deleteButton = document.createElement('button');
+                        deleteButton.textContent = 'Удалить';
+                        deleteButton.className = 'delete-button';
+
+                        deleteButton.addEventListener('click', async () => {
+                            if (confirm('Удалить эту задачу?')) {
+                                await deleteTask(task.id);
+                            }
+                        });
+
+                        li.appendChild(checkbox);
+                        li.appendChild(span);
+                        li.appendChild(editButton);
+                        li.appendChild(deleteButton);
+
+                        taskList.appendChild(li);
+                    });
                 }
 
-                tasks.forEach(task => {
-                    const li = document.createElement('li');
-
-                    // Отметка выполнения
-                    const checkbox = document.createElement('input');
-                    checkbox.type = 'checkbox';
-                    checkbox.checked = task.completed;
-
-                    checkbox.addEventListener('change', () => {
-                        updateTask(task.id, {
-                            completed: checkbox.checked
-                        });
-                    });
-
-                    // Название задачи
-                    const span = document.createElement('span');
-                    span.className = 'task-title';
-
-                    if (task.completed) {
-                        span.classList.add('completed');
-                    }
-
-                    span.textContent = task.title;
-
-                    // Редактирование
-                    const editButton = document.createElement('button');
-                    editButton.textContent = 'Редактировать';
-                    editButton.className = 'edit-button';
-
-                    editButton.addEventListener('click', async () => {
-                        const newTitle = prompt(
-                            'Введите новое название задачи:',
-                            task.title
-                        );
-
-                        if (newTitle === null) return;
-
-                        await updateTask(task.id, {
-                            title: newTitle
-                        });
-                    });
-
-                    // Удаление
-                    const deleteButton = document.createElement('button');
-                    deleteButton.textContent = 'Удалить';
-                    deleteButton.className = 'delete-button';
-
-                    deleteButton.addEventListener('click', async () => {
-                        if (confirm('Удалить эту задачу?')) {
-                            await deleteTask(task.id);
-                        }
-                    });
-
-                    li.appendChild(checkbox);
-                    li.appendChild(span);
-                    li.appendChild(editButton);
-                    li.appendChild(deleteButton);
-
-                    taskList.appendChild(li);
-                });
+                updatePagination();
 
             } catch (error) {
                 showError(error.message);
@@ -268,9 +341,7 @@
                     headers: {
                         'Content-Type': 'application/json'
                     },
-                    body: JSON.stringify({
-                        title: title
-                    })
+                    body: JSON.stringify({ title })
                 });
 
                 if (!response.ok) {
@@ -278,7 +349,9 @@
                 }
 
                 titleInput.value = '';
+                currentPage = 1;
                 showError('');
+
                 await loadTasks();
 
             } catch (error) {
@@ -286,7 +359,7 @@
             }
         });
 
-        // Редактирование задачи и изменение статуса
+        // Изменение задачи
         async function updateTask(id, data) {
             try {
                 const response = await fetch(`/api/tasks/${id}`, {
@@ -329,27 +402,48 @@
             }
         }
 
-        // Применение поиска и фильтра
+        // Применение фильтров
         applyFiltersButton.addEventListener('click', async () => {
             currentSearch = searchInput.value.trim();
             currentStatus = statusSelect.value;
+
+            currentPage = 1;
 
             showError('');
             await loadTasks();
         });
 
-        // Поиск по Enter
-        searchInput.addEventListener('keydown', (event) => {
+        // Применение фильтров по Enter
+        searchInput.addEventListener('keydown', event => {
             if (event.key === 'Enter') {
                 event.preventDefault();
                 applyFiltersButton.click();
             }
         });
 
-        // Отображение ошибок
-        function showError(message) {
-            errorDiv.textContent = message;
-        }
+        // Изменение размера страницы
+        pageLimitSelect.addEventListener('change', async () => {
+            currentLimit = Number(pageLimitSelect.value);
+            currentPage = 1;
+
+            await loadTasks();
+        });
+
+        // Предыдущая страница
+        prevPageButton.addEventListener('click', async () => {
+            if (currentPage > 1) {
+                currentPage--;
+                await loadTasks();
+            }
+        });
+
+        // Следующая страница
+        nextPageButton.addEventListener('click', async () => {
+            if (currentPage < totalPages) {
+                currentPage++;
+                await loadTasks();
+            }
+        });
 
         // Первоначальная загрузка
         loadTasks();
